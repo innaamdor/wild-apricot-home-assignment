@@ -41,6 +41,7 @@ export class EventsPage extends BasePage {
    * @throws Error if event title is missing
    */
   async createEvent(event: EventData): Promise<void> {
+    await this.addEventButton.waitFor({ state: 'visible', timeout: 10000 });
     await this.addEventButton.click();
     await this.fillEventForm(event);
     await this.saveAndWaitForLoad(event.title);
@@ -85,13 +86,28 @@ export class EventsPage extends BasePage {
   }
 
   /**
-   * Navigate to Events list.
-   */
+  * Navigate to Events list.
+  */
   async navigateToEventsList(): Promise<void> {
     await this.sideNav.clickMenu('Events');
-    await this.addEventButton.waitFor({ state: 'visible', timeout: 5000 });
-  }
+    await this.addEventButton.waitFor({ state: 'visible', timeout: 10000 });
 
+    // Wait for iframe to be ready
+    const frame = await this.getEventFrame();
+
+    // Wait for the events table/list to be loaded inside the iframe
+    // Look for common table elements that indicate the list is loaded
+    await frame.locator('table, .table, tbody, tr').first().waitFor({
+      state: 'attached',
+      timeout: 15000
+    }).catch(() => {
+      // If table doesn't exist, wait for any content to load
+      return frame.locator('body').waitFor({ state: 'attached', timeout: 15000 });
+    });
+
+    // Additional wait for spinner to disappear to ensure page is fully loaded
+    await waitForSpinnerToDisappear(this.page);
+  }
   /**
    * Filter events inside iframe.
    * @param filterValue - Filter option
@@ -99,7 +115,14 @@ export class EventsPage extends BasePage {
   async filterEvents(filterValue: string): Promise<void> {
     const frame = await this.getEventFrame();
     const filter = frame.locator('#ctl00_content_filter');
-    await filter.selectOption(filterValue);
+
+    await filter.waitFor({ state: 'visible', timeout: 10000 });
+    await filter.click();
+
+    // Select the desired option
+    await filter.selectOption({ value: filterValue });
+
+    // Wait for page to reload/update after filter
     await this.waitForPageLoad();
   }
 
@@ -114,56 +137,89 @@ export class EventsPage extends BasePage {
     await waitForSpinnerToDisappear(this.page);
   }
 
-/**
- * Verify whether an event exists in the list.
- * @param title - Event title to check.
- * @param shouldExist - Expected existence state.
- * @param timeout - Max time to wait.
- * @returns true if actual state matches expected.
- */
-async verifyEventExists(
-  title: string,
-  shouldExist: boolean,
-  timeout: number = 5000
-): Promise<boolean> {
-  const frame = await this.getEventFrame();
-  const row = frame.locator('tr', { hasText: title });
-  const target = row.first();
-
-  try {
-    if (shouldExist) {
-      // Wait for event to appear
-      await target.waitFor({ state: 'visible', timeout });
-    } else {
-      // Wait for event to disappear from DOM
-      await target.waitFor({ state: 'detached', timeout });
-    }
-  } catch {
-      // intentionally ignored — fallback to count-based check
-  }
-
-  const exists = (await row.count()) > 0;
-  const result = exists === shouldExist;
-
-  if (!result) {
-    console.warn(
-      `Event existence mismatch for "${title}". Expected: ${shouldExist}, Actual: ${exists}`
-    );
-  }
-
-  return result;
-}
-
   /**
-   * Open event row by title.
+   * Verify whether an event exists in the list.
+   * @param title - Event title to check.
+   * @param shouldExist - Expected existence state.
+   * @param timeout - Max time to wait.
+   * @returns true if actual state matches expected.
    */
-  private async openEventRowByTitle(title: string) {
+  async verifyEventExists(
+    title: string,
+    shouldExist: boolean,
+    timeout: number = 15000
+  ): Promise<boolean> {
+    // First ensure the iframe and its content are loaded
+    const frame = await this.getEventFrame();
+
+    // Wait for the table/list to be present and loaded
+    await frame.locator('table, .table, tbody').first().waitFor({
+      state: 'attached',
+      timeout: 10000
+    }).catch(() => {
+      // Fallback: wait for any content
+      return frame.locator('body').waitFor({ state: 'attached', timeout: 10000 });
+    });
+
+    // Wait for spinner to disappear to ensure content is fully loaded
+    await waitForSpinnerToDisappear(this.page);
+
+    const row = frame.locator('tr', { hasText: title });
+    const target = row.first();
+
+    try {
+      if (shouldExist) {
+        await target.waitFor({ state: 'visible', timeout });
+      } else {
+        // Wait for event to disappear from DOM
+        // First check if it exists, then wait for it to be detached
+        const initialCount = await row.count();
+        if (initialCount > 0) {
+          await target.waitFor({ state: 'detached', timeout });
+        }
+      }
+    } catch (error) {
+      // intentionally ignored — fallback to count-based check
+      console.debug(`Wait for event "${title}" timed out, falling back to count check`);
+    }
+
+    // Final verification using count
+    const exists = (await row.count()) > 0;
+    const result = exists === shouldExist;
+
+    if (!result) {
+      console.warn(
+        `Event existence mismatch for "${title}". Expected: ${shouldExist}, Actual: ${exists}`
+      );
+    }
+
+    return result;
+  }
+
+
+  // /**
+  //  * Open event row by title.
+  //  */
+  private async openEventRowByTitle(title: string, timeout: number = 5000) {
     const frame = await this.getEventFrame();
     const row = frame.locator('tr', { hasText: title });
-    const count = await row.count();
-    if (count === 0) throw new Error(`Event row not found: "${title}"`);
-    await row.first().click();
+    const startTime = Date.now();
+
+    while (Date.now() - startTime < timeout) {
+      const count = await row.count();
+      if (count > 0) {
+        // wait for it to be visible
+        await row.first().waitFor({ state: 'visible', timeout: 1000 });
+        await row.first().click();
+        return;
+      }
+      // small delay before retry
+      await frame.waitForTimeout(200);
+    }
+
+    throw new Error(`Event row not found or not visible within ${timeout}ms: "${title}"`);
   }
+
 
   /**
    * Fill the event form inside iframe.
@@ -202,9 +258,9 @@ async verifyEventExists(
   private async saveAndWaitForLoad(title: string | undefined): Promise<void> {
     await this.saveButton.click();
     const frame = await this.getEventFrame();
-    await frame.locator(`text=${title}`).first().waitFor({ 
-      state: 'visible', 
-      timeout: 10000 
+    await frame.locator(`text=${title}`).first().waitFor({
+      state: 'visible',
+      timeout: 10000
     });
     await this.waitForPageLoad();
   }

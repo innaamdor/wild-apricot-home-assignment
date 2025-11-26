@@ -11,7 +11,7 @@ This project contains end-to-end test automation for Wild Apricot event manageme
 `npx playwright install`
 
 ▶️ Run All Tests
-`npx playwright test`
+`npx playwright test --headed`
 
 ▶️ Run Tests in a Specific Browser
 `npx playwright test --project=firefox`
@@ -185,6 +185,23 @@ Additional parameters to test:
 - Accessibility testing
 - Performance testing
 
+## ⚠️ Known Flakiness in Headless Mode
+
+Some tests occasionally fail when running in headless mode, while they pass consistently in headed (browser-visible) mode. Failures are usually related to:
+
+- Timing issues with iframe loading
+- Slow network responses or dynamic content not being ready
+- Elements not yet interactable at the time of click or selection
+
+Due to time limits I didn't fix at this point but considered future improvements:
+
+- Use waitForSelector or locator.waitFor more strategically for dynamic elements.
+- Add retries for flaky interactions.
+- Ensure frames are fully loaded before interacting with elements.
+- Implement helper functions that reliably wait for frames and their content.
+- Add small delays or wait for animations to complete.
+- Consider network throttling to simulate realistic load.
+- Use Playwright’s force options (e.g., click({ force: true })) carefully when appropriate.
 
 Thank you very much for reading this!
 Inna
